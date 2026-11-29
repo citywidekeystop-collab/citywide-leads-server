@@ -1,5 +1,7 @@
 import os, sqlite3, secrets, json, hmac, hashlib, time, re
 from html import escape
+from urllib.request import Request, urlopen
+from threading import Lock
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -50,6 +52,27 @@ def clean_workspace(value,limits):
 def prices(c):
  r=c.execute('SELECT items FROM pricing_versions ORDER BY id DESC LIMIT 1').fetchone()
  return json.loads(r['items']) if r else []
+WEATHER_CACHE={'data':None,'expires':0}
+WEATHER_LOCK=Lock()
+def nws_json(url):
+ if not url.startswith('https://api.weather.gov/'): raise ValueError('Invalid weather endpoint')
+ request=Request(url,headers={'User-Agent':'Empty Spaces Owner Portal (info@emptyspacesevents.com)','Accept':'application/geo+json'})
+ with urlopen(request,timeout=5) as response:
+  return json.load(response)
+def local_weather():
+ with WEATHER_LOCK:
+  if time.time()<WEATHER_CACHE['expires']: return WEATHER_CACHE['data']
+  try:
+   point=nws_json('https://api.weather.gov/points/39.3201,-76.5155')
+   forecast=nws_json(point['properties']['forecastHourly'])
+   period=forecast['properties']['periods'][0]
+   data={'location':'Rosedale, MD','temperature':period['temperature'],'unit':period['temperatureUnit'],'summary':period['shortForecast'],'is_daytime':period['isDaytime'],'forecast_time':period['startTime'],'source':'National Weather Service','stale':False}
+   WEATHER_CACHE.update(data=data,expires=time.time()+900)
+  except Exception:
+   old=WEATHER_CACHE['data']
+   data=dict(old,stale=True) if old and 'temperature' in old else {'location':'Rosedale, MD','unavailable':True}
+   WEATHER_CACHE.update(data=data,expires=time.time()+120)
+  return data
 class H(BaseHTTPRequestHandler):
  def send(self,obj,status=200,headers=None):
   b=json.dumps(obj).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff');
@@ -89,6 +112,7 @@ class H(BaseHTTPRequestHandler):
   if p=='/pricing/': return self.file('pricing.html')
   if p=='/api/pricing':
    with db() as c: return self.send({'items':[i for i in prices(c) if i['active']]},headers={'Access-Control-Allow-Origin':'https://empty-spaces-nln.onrender.com'})
+  if p=='/api/weather' and self.auth(): return self.send(local_weather())
   if p=='/api/pricing-owner' and self.auth():
    with db() as c: return self.send({'items':prices(c)})
   if p=='/api/pricing-history' and self.auth():
