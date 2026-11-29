@@ -1,0 +1,74 @@
+import os, sqlite3, secrets, json, hmac, hashlib, time
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.cookies import SimpleCookie
+from pathlib import Path
+ROOT=Path(__file__).parent
+DB = Path(os.getenv('DB_PATH', str(ROOT / 'venue.db')))
+if os.getenv('RENDER') == 'true':
+ disk = Path('/var/data')
+ if not disk.is_mount() or not DB.resolve().is_relative_to(disk):
+  raise SystemExit('Mount a persistent disk at /var/data and set DB_PATH=/var/data/venue.db')
+ os.environ['HTTPS_ONLY'] = '1'
+PASSWORD=os.environ.get('OWNER_PASSWORD','')
+if len(PASSWORD)<12: raise SystemExit('Set OWNER_PASSWORD to at least 12 characters')
+def db():
+ c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
+with db() as c:
+ c.executescript('CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY,name TEXT,date TEXT,amount REAL,status TEXT,details TEXT); CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,thread TEXT,role TEXT,body TEXT); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,expires INTEGER);')
+ if 'source' not in {column['name'] for column in c.execute('PRAGMA table_info(records)')}:
+  c.execute("ALTER TABLE records ADD COLUMN source TEXT NOT NULL DEFAULT 'venue'")
+class H(BaseHTTPRequestHandler):
+ def send(self,obj,status=200,headers=None):
+  b=json.dumps(obj).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff');
+  for k,v in (headers or {}).items(): self.send_header(k,v)
+  self.end_headers(); self.wfile.write(b)
+ def auth(self):
+  try: t=SimpleCookie(self.headers.get('Cookie',''))['owner'].value
+  except Exception: return False
+  with db() as c: return bool(c.execute('SELECT 1 FROM sessions WHERE token=? AND expires>?',(hashlib.sha256(t.encode()).hexdigest(),time.time())).fetchone())
+ def file(self,name):
+  b=(ROOT/name).read_bytes(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+ def do_GET(self):
+  p=self.path.split('?')[0]
+  if p=='/nonprofit/': return self.file('nonprofit.html')
+  if p=='/nonprofit/logo.jpg':
+   logo=(ROOT/'hub-logo.jpg').read_bytes()
+   self.send_response(200)
+   self.send_header('Content-Type','image/jpeg')
+   self.end_headers()
+   return self.wfile.write(logo)
+  if p=='/': return self.file('index.html')
+  if p in ('/owner','/dashboard/'): return self.file('dashboard.html' if self.auth() else 'login.html')
+  with db() as c:
+   if p=='/api/owner' and self.auth(): return self.send({'records':[dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')],'messages':[dict(r) for r in c.execute('SELECT * FROM messages ORDER BY id')]})
+   if p.startswith('/api/chat/'):
+    t=p.rsplit('/',1)[1]; return self.send([dict(r) for r in c.execute('SELECT role,body FROM messages WHERE thread=? ORDER BY id',(t,))])
+  return self.send({'error':'Not found or unauthorized'},404)
+ def do_POST(self):
+  try:
+   n=int(self.headers.get('Content-Length',0)); assert 0<n<=20000; assert self.headers.get('Content-Type','').startswith('application/json'); d=json.loads(self.rfile.read(n)); assert isinstance(d,dict)
+  except Exception: return self.send({'error':'Invalid request'},400)
+  p=self.path
+  if p=='/api/login':
+   if not hmac.compare_digest(str(d.get('password','')),PASSWORD): time.sleep(1); return self.send({'error':'Invalid password'},403)
+   t=secrets.token_urlsafe(32)
+   with db() as c: c.execute('INSERT INTO sessions VALUES(?,?)',(hashlib.sha256(t.encode()).hexdigest(),int(time.time()+28800)))
+   return self.send({'ok':True},headers={'Set-Cookie':'owner='+t+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800'+('; Secure' if os.getenv('HTTPS_ONLY')=='1' else '')})
+  try:
+   with db() as c:
+    if p=='/api/inquiry' or (p=='/api/record' and self.auth()):
+     name=str(d.get('name','')).strip(); assert 0<len(name)<=200; amount=float(d.get('amount',0)); assert 0<=amount<=1000000
+     source=d.get('source','venue')
+     if source not in ('venue','nonprofit'): return self.send({'error':'Invalid source'},400)
+     c.execute('INSERT INTO records(name,date,amount,status,details,source) VALUES(?,?,?,?,?,?)',(name,str(d.get('date',''))[:20],amount,'New inquiry',json.dumps(d)[:12000],source))
+    elif p=='/api/status' and self.auth():
+     assert d['status'] in ['New inquiry','Confirmed','Completed','Cancelled']; c.execute('UPDATE records SET status=? WHERE id=?',(d['status'],int(d['id'])))
+    elif p=='/api/chat' or (p=='/api/reply' and self.auth()):
+     t=str(d.get('thread','')); body=str(d.get('body','')).strip(); assert len(t)==64 and all(x in '0123456789abcdef' for x in t); assert 0<len(body)<=2000
+     c.execute('INSERT INTO messages(thread,role,body) VALUES(?,?,?)',(t,'owner' if p=='/api/reply' else 'customer',body))
+    elif p=='/api/logout' and self.auth():
+     t=SimpleCookie(self.headers['Cookie'])['owner'].value; c.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(t.encode()).hexdigest(),)); return self.send({'ok':True},headers={'Set-Cookie':'owner=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict'})
+    else: return self.send({'error':'Unauthorized or unknown route'},403)
+   return self.send({'ok':True})
+  except (ValueError,KeyError,AssertionError,TypeError): return self.send({'error':'Invalid fields'},400)
+if __name__=='__main__': ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','8000'))),H).serve_forever()
