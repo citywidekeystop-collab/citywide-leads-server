@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: empty-spaces-shared-dashboard
+    runtime: python
+    plan: starter
+    region: virginia
+    rootDir: empty-spaces-app
+    buildCommand: base64 -d hub-logo.b64 > hub-logo.jpg && python -m py_compile app.py
+    startCommand: python app.py
+    disk:
+      name: venue-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DB_PATH
+        value: /var/data/venue.db
+      - key: OWNER_PASSWORD
+        sync: false
