@@ -17,6 +17,11 @@ with db() as c:
  c.executescript('CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY,name TEXT,date TEXT,amount REAL,status TEXT,details TEXT); CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,thread TEXT,role TEXT,body TEXT); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,expires INTEGER);')
  if 'source' not in {column['name'] for column in c.execute('PRAGMA table_info(records)')}:
   c.execute("ALTER TABLE records ADD COLUMN source TEXT NOT NULL DEFAULT 'venue'")
+with db() as c:
+ c.execute('CREATE TABLE IF NOT EXISTS pricing_versions(id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP, items TEXT NOT NULL)')
+def prices(c):
+ r=c.execute('SELECT items FROM pricing_versions ORDER BY id DESC LIMIT 1').fetchone()
+ return json.loads(r['items']) if r else []
 class H(BaseHTTPRequestHandler):
  def send(self,obj,status=200,headers=None):
   b=json.dumps(obj).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff');
@@ -38,6 +43,13 @@ class H(BaseHTTPRequestHandler):
    self.end_headers()
    return self.wfile.write(logo)
   if p=='/': return self.file('index.html')
+  if p=='/pricing/': return self.file('pricing.html')
+  if p=='/api/pricing':
+   with db() as c: return self.send({'items':[i for i in prices(c) if i['active']]},headers={'Access-Control-Allow-Origin':'https://empty-spaces-nln.onrender.com'})
+  if p=='/api/pricing-owner' and self.auth():
+   with db() as c: return self.send({'items':prices(c)})
+  if p=='/api/pricing-history' and self.auth():
+   with db() as c: return self.send([dict(r) for r in c.execute('SELECT id,created,items FROM pricing_versions ORDER BY id DESC LIMIT 30')])
   if p in ('/owner','/dashboard/'): return self.file('dashboard.html' if self.auth() else 'login.html')
   with db() as c:
    if p=='/api/owner' and self.auth(): return self.send({'records':[dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')],'messages':[dict(r) for r in c.execute('SELECT * FROM messages ORDER BY id')]})
@@ -56,7 +68,16 @@ class H(BaseHTTPRequestHandler):
    return self.send({'ok':True},headers={'Set-Cookie':'owner='+t+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800'+('; Secure' if os.getenv('HTTPS_ONLY')=='1' else '')})
   try:
    with db() as c:
-    if p=='/api/inquiry' or (p=='/api/record' and self.auth()):
+    if p=='/api/pricing' and self.auth():
+     items=d['items']
+     assert isinstance(items,list) and len(items)<=40
+     clean=[]
+     for item in items:
+      name=item['name'].strip(); category=item['category']; cents=item['cents']; detail=item['detail'].strip()
+      assert 0<len(name)<=100 and len(detail)<=200 and category in ['Package','Hourly','Weekday','Weekend','Deposit','Fee','Promotion'] and type(cents) is int and 0<=cents<=100000000 and type(item['active']) is bool
+      clean.append(dict(name=name,category=category,cents=cents,detail=detail,active=item['active']))
+     c.execute('INSERT INTO pricing_versions(items) VALUES(?)',(json.dumps(clean),))
+    elif p=='/api/inquiry' or (p=='/api/record' and self.auth()):
      name=str(d.get('name','')).strip(); assert 0<len(name)<=200; amount=float(d.get('amount',0)); assert 0<=amount<=1000000
      source=d.get('source','venue')
      if source not in ('venue','nonprofit'): return self.send({'error':'Invalid source'},400)
