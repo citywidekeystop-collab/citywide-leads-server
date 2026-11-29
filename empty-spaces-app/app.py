@@ -19,6 +19,16 @@ with db() as c:
   c.execute("ALTER TABLE records ADD COLUMN source TEXT NOT NULL DEFAULT 'venue'")
 with db() as c:
  c.execute('CREATE TABLE IF NOT EXISTS pricing_versions(id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP, items TEXT NOT NULL)')
+with db() as c:
+ c.execute('CREATE TABLE IF NOT EXISTS pricing_migrations(name TEXT PRIMARY KEY)')
+ if not c.execute("SELECT 1 FROM pricing_migrations WHERE name='original_rates_v1'").fetchone():
+  existing=c.execute('SELECT items FROM pricing_versions ORDER BY id DESC LIMIT 1').fetchone()
+  items=json.loads(existing['items']) if existing else []
+  defaults=json.loads("[{\"name\":\"Monday–Thursday, 9 AM–10 PM\",\"cents\":25000,\"category\":\"Hourly\",\"detail\":\"\",\"active\":true},{\"name\":\"Friday, any 7 hours between 9 AM and midnight\",\"cents\":130000,\"category\":\"Weekend\",\"detail\":\"\",\"active\":true},{\"name\":\"Saturday daytime, any 7 hours within published 9 AM–5 PM window\",\"cents\":150000,\"category\":\"Weekend\",\"detail\":\"\",\"active\":true},{\"name\":\"Saturday evening, 6 PM–midnight\",\"cents\":150000,\"category\":\"Weekend\",\"detail\":\"\",\"active\":true},{\"name\":\"Saturday full day, 9 AM–midnight; 6-hour minimum\",\"cents\":30000,\"category\":\"Hourly\",\"detail\":\"\",\"active\":true},{\"name\":\"Sunday, any 7 hours between 9 AM and 10 PM\",\"cents\":150000,\"category\":\"Weekend\",\"detail\":\"\",\"active\":true},{\"name\":\"Children’s party, age 10 and under; Sat/Sun 11 AM–4 PM\",\"cents\":100000,\"category\":\"Package\",\"detail\":\"\",\"active\":true},{\"name\":\"Small business / corporate rental\",\"cents\":0,\"category\":\"Quote\",\"detail\":\"\",\"active\":true},{\"name\":\"10-foot organic balloon arch with backdrop panel\",\"cents\":45000,\"category\":\"Add-on\",\"detail\":\"\",\"active\":true},{\"name\":\"Clear Chavious chair with cushion\",\"cents\":500,\"category\":\"Add-on\",\"detail\":\"\",\"active\":true},{\"name\":\"Pre-styled decorative centerpiece\",\"cents\":4000,\"category\":\"Add-on\",\"detail\":\"\",\"active\":true},{\"name\":\"Bluetooth speaker\",\"cents\":10000,\"category\":\"Add-on\",\"detail\":\"\",\"active\":true},{\"name\":\"Red carpet\",\"cents\":5000,\"category\":\"Add-on\",\"detail\":\"\",\"active\":true},{\"name\":\"Sofa or throne chair (black, pink or ivory)\",\"cents\":10000,\"category\":\"Add-on\",\"detail\":\"\",\"active\":true},{\"name\":\"Black or white linen\",\"cents\":1000,\"category\":\"Add-on\",\"detail\":\"\",\"active\":true},{\"name\":\"Special linen color\",\"cents\":1500,\"category\":\"Add-on\",\"detail\":\"\",\"active\":true}]")
+  names={i['name'].strip().casefold() for i in items}
+  items=[i for i in defaults if i['name'].casefold() not in names]+items
+  c.execute('INSERT INTO pricing_versions(items) VALUES(?)',(json.dumps(items),))
+  c.execute("INSERT INTO pricing_migrations VALUES('original_rates_v1')")
 def prices(c):
  r=c.execute('SELECT items FROM pricing_versions ORDER BY id DESC LIMIT 1').fetchone()
  return json.loads(r['items']) if r else []
@@ -74,7 +84,7 @@ class H(BaseHTTPRequestHandler):
      clean=[]
      for item in items:
       name=item['name'].strip(); category=item['category']; cents=item['cents']; detail=item['detail'].strip()
-      assert 0<len(name)<=100 and len(detail)<=200 and category in ['Package','Hourly','Weekday','Weekend','Deposit','Fee','Promotion'] and type(cents) is int and 0<=cents<=100000000 and type(item['active']) is bool
+      assert 0<len(name)<=100 and len(detail)<=200 and category in ['Package','Hourly','Weekday','Weekend','Deposit','Fee','Promotion','Add-on','Quote'] and type(cents) is int and 0<=cents<=100000000 and type(item['active']) is bool
       clean.append(dict(name=name,category=category,cents=cents,detail=detail,active=item['active']))
      c.execute('INSERT INTO pricing_versions(items) VALUES(?)',(json.dumps(clean),))
     elif p=='/api/inquiry' or (p=='/api/record' and self.auth()):
