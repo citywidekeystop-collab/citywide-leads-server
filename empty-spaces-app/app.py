@@ -1,4 +1,5 @@
-import os, sqlite3, secrets, json, hmac, hashlib, time
+import os, sqlite3, secrets, json, hmac, hashlib, time, re
+from html import escape
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -29,6 +30,23 @@ with db() as c:
   items=[i for i in defaults if i['name'].casefold() not in names]+items
   c.execute('INSERT INTO pricing_versions(items) VALUES(?)',(json.dumps(items),))
   c.execute("INSERT INTO pricing_migrations VALUES('original_rates_v1')")
+with db() as c:
+ c.execute("CREATE TABLE IF NOT EXISTS owner_workspace (org TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(org,kind))")
+def workspace(c):
+ result={}
+ for row in c.execute('SELECT org,kind,value,updated FROM owner_workspace'):
+  result.setdefault(row['org'],{})[row['kind']]={'value':json.loads(row['value']),'updated':row['updated']}
+ return result
+def put_workspace(c,org,kind,value):
+ c.execute('INSERT INTO owner_workspace(org,kind,value) VALUES(?,?,?) ON CONFLICT(org,kind) DO UPDATE SET value=excluded.value,updated=CURRENT_TIMESTAMP',(org,kind,json.dumps(value)))
+def clean_workspace(value,limits):
+ assert isinstance(value,dict) and set(value)<=set(limits)
+ result={}
+ for key,limit in limits.items():
+  field=value.get(key,'')
+  assert isinstance(field,str) and len(field)<=limit
+  result[key]=field.strip()
+ return result
 def prices(c):
  r=c.execute('SELECT items FROM pricing_versions ORDER BY id DESC LIMIT 1').fetchone()
  return json.loads(r['items']) if r else []
@@ -42,7 +60,22 @@ class H(BaseHTTPRequestHandler):
   except Exception: return False
   with db() as c: return bool(c.execute('SELECT 1 FROM sessions WHERE token=? AND expires>?',(hashlib.sha256(t.encode()).hexdigest(),time.time())).fetchone())
  def file(self,name):
-  b=(ROOT/name).read_bytes(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+  b=(ROOT/name).read_bytes()
+  org={'index.html':'venue','nonprofit.html':'nonprofit'}.get(name)
+  if org:
+   with db() as c:
+    saved=c.execute("SELECT value FROM owner_workspace WHERE org=? AND kind='published_seo'",(org,)).fetchone()
+   if saved:
+    fields=json.loads(saved['value'])
+    page=b.decode('utf-8')
+    title=escape(fields['title']); description=escape(fields['description'],quote=True)
+    page=re.sub(r'<title\b[^>]*>.*?</title>',lambda m:'<title>'+title+'</title>',page,count=1,flags=re.I|re.S)
+    pattern=r'<meta\b(?=[^>]*\bname\s*=\s*["\']description["\'])[^>]*>'
+    tag='<meta name="description" content="'+description+'">'
+    if re.search(pattern,page,re.I): page=re.sub(pattern,lambda m:tag,page,count=1,flags=re.I)
+    else: page=re.sub(r'</head>',lambda m:tag+m.group(0),page,count=1,flags=re.I)
+    b=page.encode('utf-8')
+  self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
  def do_GET(self):
   p=self.path.split('?')[0]
   if p=='/nonprofit/': return self.file('nonprofit.html')
@@ -62,7 +95,7 @@ class H(BaseHTTPRequestHandler):
    with db() as c: return self.send([dict(r) for r in c.execute('SELECT id,created,items FROM pricing_versions ORDER BY id DESC LIMIT 30')])
   if p in ('/owner','/dashboard/'): return self.file('dashboard.html' if self.auth() else 'login.html')
   with db() as c:
-   if p=='/api/owner' and self.auth(): return self.send({'records':[dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')],'messages':[dict(r) for r in c.execute('SELECT * FROM messages ORDER BY id')]})
+   if p=='/api/owner' and self.auth(): return self.send({'records':[dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')],'messages':[dict(r) for r in c.execute('SELECT * FROM messages ORDER BY id')],'workspace':workspace(c)})
    if p.startswith('/api/chat/'):
     t=p.rsplit('/',1)[1]; return self.send([dict(r) for r in c.execute('SELECT role,body FROM messages WHERE thread=? ORDER BY id',(t,))])
   return self.send({'error':'Not found or unauthorized'},404)
@@ -78,7 +111,19 @@ class H(BaseHTTPRequestHandler):
    return self.send({'ok':True},headers={'Set-Cookie':'owner='+t+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800'+('; Secure' if os.getenv('HTTPS_ONLY')=='1' else '')})
   try:
    with db() as c:
-    if p=='/api/pricing' and self.auth():
+    if p=='/api/workspace' and self.auth():
+     org=d.get('org'); kind=d.get('kind')
+     assert org in ('venue','nonprofit')
+     if kind=='profile':
+      value=clean_workspace(d['value'],{'business_name':120,'email':160,'phone':60,'hours':200,'timezone':80})
+     elif kind=='website_draft':
+      value=clean_workspace(d['value'],{'title':70,'description':170,'heading':150,'intro':2500,'announcement':500,'photo_notes':1000})
+     elif kind=='published_seo':
+      value=clean_workspace(d['value'],{'title':70,'description':170})
+      assert value['title'] and value['description']
+     else: return self.send({'error':'Invalid workspace type'},400)
+     put_workspace(c,org,kind,value)
+    elif p=='/api/pricing' and self.auth():
      items=d['items']
      assert isinstance(items,list) and len(items)<=40
      clean=[]
