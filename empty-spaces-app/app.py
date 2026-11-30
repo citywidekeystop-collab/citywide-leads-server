@@ -34,6 +34,7 @@ with db() as c:
   c.execute("INSERT INTO pricing_migrations VALUES('original_rates_v1')")
 with db() as c:
  c.execute("CREATE TABLE IF NOT EXISTS operations (id INTEGER PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, due_date TEXT NOT NULL DEFAULT '', amount REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Open', notes TEXT NOT NULL DEFAULT '', created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+ c.execute("CREATE TABLE IF NOT EXISTS followups (id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL, org TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, customer_name TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', due_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending', message_draft TEXT NOT NULL DEFAULT '', created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
  c.execute("CREATE TABLE IF NOT EXISTS owner_workspace (org TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(org,kind))")
 def workspace(c):
  result={}
@@ -120,7 +121,7 @@ class H(BaseHTTPRequestHandler):
    with db() as c: return self.send([dict(r) for r in c.execute('SELECT id,created,items FROM pricing_versions ORDER BY id DESC LIMIT 30')])
   if p in ('/owner','/dashboard/'): return self.file('dashboard.html' if self.auth() else 'login.html')
   with db() as c:
-   if p=='/api/owner' and self.auth(): return self.send({'records':[dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')],'messages':[dict(r) for r in c.execute('SELECT * FROM messages ORDER BY id')],'operations':[dict(r) for r in c.execute('SELECT * FROM operations ORDER BY due_date,id')],'workspace':workspace(c)})
+   if p=='/api/owner' and self.auth(): return self.send({'records':[dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')],'messages':[dict(r) for r in c.execute('SELECT * FROM messages ORDER BY id')],'operations':[dict(r) for r in c.execute('SELECT * FROM operations ORDER BY due_date,id')],'followups':[dict(r) for r in c.execute('SELECT * FROM followups ORDER BY due_at,id')],'workspace':workspace(c)})
    if p.startswith('/api/chat/'):
     t=p.rsplit('/',1)[1]; return self.send([dict(r) for r in c.execute('SELECT role,body FROM messages WHERE thread=? ORDER BY id',(t,))])
   return self.send({'error':'Not found or unauthorized'},404)
@@ -144,6 +145,9 @@ class H(BaseHTTPRequestHandler):
     elif p=='/api/ops-status' and self.auth():
      assert d['status'] in ('Open','In progress','Complete','Confirmed','Paid','Cancelled')
      c.execute('UPDATE operations SET status=? WHERE id=? AND org=?',(d['status'],int(d['id']),d['org']))
+    elif p=='/api/followup-status' and self.auth():
+     assert d['status'] in ('Pending','Completed','Cancelled')
+     c.execute('UPDATE followups SET status=? WHERE id=? AND org=?',(d['status'],int(d['id']),d['org']))
     elif p=='/api/workspace' and self.auth():
      org=d.get('org'); kind=d.get('kind')
      assert org in ('venue','nonprofit')
@@ -170,6 +174,21 @@ class H(BaseHTTPRequestHandler):
      source=d.get('source','venue')
      if source not in ('venue','nonprofit'): return self.send({'error':'Invalid source'},400)
      c.execute('INSERT INTO records(name,date,amount,status,details,source) VALUES(?,?,?,?,?,?)',(name,str(d.get('date',''))[:20],amount,'New inquiry',json.dumps(d)[:12000],source))
+     record_id=c.execute('SELECT last_insert_rowid()').fetchone()[0]
+     from datetime import datetime, timedelta, timezone
+     now=datetime.now(timezone.utc)
+     email=str(d.get('email','')).strip()[:160]; phone=str(d.get('phone','')).strip()[:60]
+     due=(now+timedelta(hours=24)).isoformat(timespec='minutes')
+     draft='Thanks for reaching out to '+('Event & Gathering Hub' if source=='nonprofit' else 'Empty Spaces')+'. We wanted to follow up on your inquiry. Would you like help with next steps?'
+     c.execute('INSERT INTO followups(record_id,org,kind,title,customer_name,email,phone,due_at,message_draft) VALUES(?,?,?,?,?,?,?,?,?)',(record_id,source,'inquiry','24-hour inquiry check-in',name,email,phone,due,draft))
+     event_date=str(d.get('date','')).strip()
+     try:
+      event=datetime.strptime(event_date,'%Y-%m-%d').replace(tzinfo=timezone.utc)
+      if event.date()>now.date():
+       for kind,title,when,msg in [('event_reminder','2-day event reminder',event-timedelta(days=2),'Your event is coming up soon. Please contact us if you have any final questions.'),('post_event','Post-event thank-you',event+timedelta(days=1),'Thank you for choosing us. We hope your event went wonderfully. Would you consider sharing a review?')]:
+        if when>now:
+         c.execute('INSERT INTO followups(record_id,org,kind,title,customer_name,email,phone,due_at,message_draft) VALUES(?,?,?,?,?,?,?,?,?)',(record_id,source,kind,title,name,email,phone,when.isoformat(timespec='minutes'),msg)) 
+     except ValueError: pass
     elif p=='/api/status' and self.auth():
      assert d['status'] in ['New inquiry','Confirmed','Completed','Cancelled']; c.execute('UPDATE records SET status=? WHERE id=?',(d['status'],int(d['id'])))
     elif p=='/api/chat' or (p=='/api/reply' and self.auth()):
