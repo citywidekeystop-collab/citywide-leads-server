@@ -144,7 +144,7 @@ class H(BaseHTTPRequestHandler):
     elif p=='/api/ops-status' and self.auth():
      assert d['status'] in ('Open','In progress','Complete','Confirmed','Paid','Cancelled')
      c.execute('UPDATE operations SET status=? WHERE id=? AND org=?',(d['status'],int(d['id']),d['org']))
-    elif if p=='/api/workspace' and self.auth():
+    elif p=='/api/workspace' and self.auth():
      org=d.get('org'); kind=d.get('kind')
      assert org in ('venue','nonprofit')
      if kind=='profile':
