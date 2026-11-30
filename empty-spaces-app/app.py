@@ -33,6 +33,7 @@ with db() as c:
   c.execute('INSERT INTO pricing_versions(items) VALUES(?)',(json.dumps(items),))
   c.execute("INSERT INTO pricing_migrations VALUES('original_rates_v1')")
 with db() as c:
+ c.execute("CREATE TABLE IF NOT EXISTS operations (id INTEGER PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, due_date TEXT NOT NULL DEFAULT '', amount REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Open', notes TEXT NOT NULL DEFAULT '', created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
  c.execute("CREATE TABLE IF NOT EXISTS owner_workspace (org TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(org,kind))")
 def workspace(c):
  result={}
@@ -119,7 +120,7 @@ class H(BaseHTTPRequestHandler):
    with db() as c: return self.send([dict(r) for r in c.execute('SELECT id,created,items FROM pricing_versions ORDER BY id DESC LIMIT 30')])
   if p in ('/owner','/dashboard/'): return self.file('dashboard.html' if self.auth() else 'login.html')
   with db() as c:
-   if p=='/api/owner' and self.auth(): return self.send({'records':[dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')],'messages':[dict(r) for r in c.execute('SELECT * FROM messages ORDER BY id')],'workspace':workspace(c)})
+   if p=='/api/owner' and self.auth(): return self.send({'records':[dict(r) for r in c.execute('SELECT * FROM records ORDER BY id')],'messages':[dict(r) for r in c.execute('SELECT * FROM messages ORDER BY id')],'operations':[dict(r) for r in c.execute('SELECT * FROM operations ORDER BY due_date,id')],'workspace':workspace(c)})
    if p.startswith('/api/chat/'):
     t=p.rsplit('/',1)[1]; return self.send([dict(r) for r in c.execute('SELECT role,body FROM messages WHERE thread=? ORDER BY id',(t,))])
   return self.send({'error':'Not found or unauthorized'},404)
@@ -135,7 +136,15 @@ class H(BaseHTTPRequestHandler):
    return self.send({'ok':True},headers={'Set-Cookie':'owner='+t+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800'+('; Secure' if os.getenv('HTTPS_ONLY')=='1' else '')})
   try:
    with db() as c:
-    if p=='/api/workspace' and self.auth():
+    if p=='/api/ops' and self.auth():
+     org=d.get('org'); kind=d.get('kind'); title=str(d.get('title','')).strip(); due_date=str(d.get('due_date',''))[:20]; amount=float(d.get('amount',0)); status=d.get('status','Open'); notes=str(d.get('notes','')).strip()
+     assert org in ('venue','nonprofit') and kind in ('booking','task','quote','payment','floorplan','review','notification','vendor','staff')
+     assert 0<len(title)<=140 and 0<=amount<=1000000 and len(notes)<=2000 and status in ('Open','In progress','Complete','Confirmed','Paid','Cancelled')
+     c.execute('INSERT INTO operations(org,kind,title,due_date,amount,status,notes) VALUES(?,?,?,?,?,?,?)',(org,kind,title,due_date,amount,status,notes))
+    elif p=='/api/ops-status' and self.auth():
+     assert d['status'] in ('Open','In progress','Complete','Confirmed','Paid','Cancelled')
+     c.execute('UPDATE operations SET status=? WHERE id=? AND org=?',(d['status'],int(d['id']),d['org']))
+    elif if p=='/api/workspace' and self.auth():
      org=d.get('org'); kind=d.get('kind')
      assert org in ('venue','nonprofit')
      if kind=='profile':
