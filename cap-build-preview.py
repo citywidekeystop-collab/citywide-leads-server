@@ -8,13 +8,17 @@ pathlib.Path('cap-preview/robots.txt').write_text('User-agent: *\nDisallow: /\n'
 
 import urllib.request, shutil, subprocess, sys
 url = "https://cdn.pika.art/v2/creation/uploads/6670b51a-2232-4a28-802a-e761b04b2976/521b409d3bae4c8483779235e59a05fe.mp4"
-urllib.request.urlretrieve(url, 'cap-preview/venue.mp4')
-assert pathlib.Path('cap-preview/venue.mp4').stat().st_size == 11428087
+urllib.request.urlretrieve(url, 'cap-preview/gallery-source.mp4')
+assert pathlib.Path('cap-preview/gallery-source.mp4').stat().st_size == 11428087
 ffmpeg = shutil.which('ffmpeg')
 if not ffmpeg:
  subprocess.check_call([sys.executable, '-m', 'pip', 'install', 'imageio-ffmpeg'])
  import imageio_ffmpeg
  ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
 for i in range(9):
- subprocess.check_call([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-ss', str(8.5+3*i), '-i', 'cap-preview/venue.mp4', '-frames:v', '1', '-q:v', '2', 'cap-preview/venue-%d.jpg' % i])
+ subprocess.check_call([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-ss', str(8.5+3*i), '-i', 'cap-preview/gallery-source.mp4', '-frames:v', '1', '-q:v', '2', 'cap-preview/venue-%d.jpg' % i])
  assert pathlib.Path('cap-preview/venue-%d.jpg' % i).stat().st_size > 0
+
+urllib.request.urlretrieve("https://cdn.pika.art/v2/creation/uploads/6670b51a-2232-4a28-802a-e761b04b2976/eb1d060c258a4ac5a0c37f0c2bd37cdd.mp4", 'cap-preview/venue.mp4')
+assert pathlib.Path('cap-preview/venue.mp4').stat().st_size == 21217294
+pathlib.Path('cap-preview/gallery-source.mp4').unlink()
